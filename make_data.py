@@ -81,7 +81,7 @@ for alert in alerts:
     alert["alert_id"] = "A" + str(count).zfill(4)
     count += 1
 
-#sAve everything to alerts.csv
+#save everything to alerts.csv
 columns = [
     "alert_id", "time", "host", "user", "src_ip",
     "dest_ip", "alert_type", "severity", "mitre_tactic", "details"
