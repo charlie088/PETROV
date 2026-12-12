@@ -1,3 +1,12 @@
+"""Alert Maker for PETROV: builds one day of 1,000 security alerts with hidden attacks.
+
+With main.py --dshield, real attack data from the SANS Internet Storm Center is
+added ON TOP of the generated day, never in place of it: the same seed gives the
+same generated noise, decoys, loud-but-harmless job and generated threats either way.
+On top come real attacker IPs, usernames, passwords and web-attack paths hitting the
+company's internet-facing servers all day, plus one extra hidden attack that begins
+with one of those real attackers getting in. The scorer is never given the feed.
+"""
 import argparse
 import csv
 import json
@@ -12,6 +21,8 @@ BUSY_MACHINES = 38          # how many machines have a burst of normal activity
 # ---------------------------------------------------------------- the company
 DEPARTMENTS = ["FIN", "HR", "IT", "SALES", "ENG"]
 LAPTOPS = [f"{d}-LAPTOP-{n:02d}" for d in DEPARTMENTS for n in range(1, 17)]
+# Internet-facing servers: real attackers knock on these all day (with --dshield)
+VPN_SERVER, WEB_SERVER = "SRV-VPN-01", "SRV-WEB-PUBLIC-01"
 SERVERS = ["SRV-MAIL-01", "SRV-FILES-01", "SRV-WEB-01", "SRV-DB-01", "SRV-HR-01", "SRV-DC-01"]
 FIRST = ["H", "M", "V", "J", "T", "A", "B", "C", "D", "E", "K", "L", "N", "P", "R", "S"]
 SURNAMES = ["Wang", "Patel", "Norm", "Gilber", "Nora", "Moore", "Khan", "Osei", "Wright", "Novak",
@@ -123,8 +134,12 @@ FILLERS = {
 
 
 class DayBuilder:
-    def __init__(self, seed, level):
+    def __init__(self, seed, level, real=None):
+        self.real = real                      # DShield data, or None for a fully generated day
         self.rng = random.Random(seed)
+        # The real attackers get their own random generator and are added last, so turning DShield
+        # on never changes the generated day: same seed, same noise, decoys and generated threats.
+        self.real_rng = random.Random(f"{seed}-dshield")
         self.cfg = LEVELS[level]
         self.alerts = []
         self.ips = {}
@@ -142,25 +157,30 @@ class DayBuilder:
             self.ips[host] = f"10.0.{2 if host.startswith('SRV') else 1}.{len(self.ips) + 11}"
         return self.ips[host]
 
-    def fill(self, text, **extra):
+    def fill(self, text, rng=None, **extra):
+        rng = rng or self.rng
         for key, options in FILLERS.items():
-            text = text.replace("{" + key + "}", self.rng.choice(options))
+            text = text.replace("{" + key + "}", rng.choice(options))
         for key, value in extra.items():
             text = text.replace("{" + key + "}", value)
         return text
 
-    def add(self, when, host, user, alert_type, severity, tactic, details, dest_ip=""):
-        alert = {"when": when, "host": host, "user": user, "src_ip": self.ip(host), "dest_ip": dest_ip,
+    def add(self, when, host, user, alert_type, severity, tactic, details, dest_ip="", from_ip=None):
+        """from_ip: an outside attacker connecting IN to host (src = attacker, dest = host)."""
+        src_ip, dest_ip = (from_ip, self.ip(host)) if from_ip else (self.ip(host), dest_ip)
+        alert = {"when": when, "host": host, "user": user, "src_ip": src_ip, "dest_ip": dest_ip,
                  "alert_type": alert_type, "severity": severity, "mitre_tactic": tactic, "details": details}
         self.alerts.append(alert)
         return alert
 
-    def random_time(self, earliest_min, latest_min):
-        return DAY_START + timedelta(minutes=self.rng.randint(earliest_min, latest_min))
+    def random_time(self, earliest_min, latest_min, rng=None):
+        return DAY_START + timedelta(minutes=(rng or self.rng).randint(earliest_min, latest_min))
 
     # ---------- the needles
-    def add_attack(self):
-        rng, cfg = self.rng, self.cfg
+    def add_attack(self, rng=None, real_entry=False):
+        """A hidden attack. real_entry=True: it starts with a real DShield attacker breaking in
+        through an internet-facing server; the steps after that are generated as usual."""
+        rng, cfg = rng or self.rng, self.cfg
         first_host, second_host = self.free_laptops.pop(), self.free_servers.pop()
         victim = self.people.pop()
         outside = f"198.51.100.{rng.randint(20, 240)}"
@@ -174,15 +194,20 @@ class DayBuilder:
         stages.sort(key=STAGE_ORDER.index)
         stages.append(rng.choice(["Exfiltration", "Impact"]))
 
-        when = self.random_time(20, 10 * 60)
-        host, user, steps = first_host, victim, []
+        when = self.random_time(20, 10 * 60, rng)
+        host, user, steps, entry = first_host, victim, [], None
+        if real_entry:                                    # a real attacker gets in through an internet-facing server
+            entry, when = self.real_break_in(rng, when, cfg)
+            host, user, outside = entry["host"], entry["user"], entry["attacker_ip"]
+            steps.append((entry.pop("alert"), False))
+            stages = stages[1:]                           # Initial Access already happened
         for stage in stages:
             disguised = stage in DISGUISES and rng.random() < cfg["disguise"]
             alert_type, details, connects = DISGUISES[stage] if disguised else rng.choice(TECHNIQUES[stage])
             dest = outside if connects == "outside" else self.ip(second_host) if connects == "next_machine" else ""
             severity = NOISE[alert_type][0] if disguised else rng.randint(*cfg["sev"])
             alert = self.add(when, host, user, alert_type, severity, stage,
-                             self.fill(details, next_host=second_host), dest)
+                             self.fill(details, rng, next_host=second_host), dest)
             steps.append((alert, disguised))
             if stage == "Lateral Movement":            # the attacker now works on the second machine
                 host = second_host
@@ -191,7 +216,65 @@ class DayBuilder:
             if alert_type == "new_admin_account" and rng.random() < 0.6:
                 user = alert["details"].split("'")[1]   # the attacker switches to the account they made
             when += timedelta(minutes=rng.randint(*cfg["gap"]))
-        return {"stages": stages, "steps": steps}
+        all_stages = (["Initial Access"] if entry else []) + stages
+        return {"stages": all_stages, "steps": steps, "entry": entry}
+
+    # ---------- real attackers (DShield)
+    def real_attackers(self):
+        by_ip = {}
+        for ip, user, password in self.real["ssh"]:
+            by_ip.setdefault(ip, []).append((user, password))
+        return by_ip
+
+    def real_break_in(self, rng, when, cfg):
+        """One real attacker from the feed: their real guesses fail, then one works."""
+        route = rng.choice(["ssh", "web"])
+        by_ip = self.real_attackers()
+        ip = rng.choice([i for i, tries in by_ip.items() if len(tries) >= 2] or list(by_ip))
+        if route == "ssh":
+            tries = by_ip[ip][:rng.randint(3, 12)]
+            for user, password in tries[:-1]:
+                self.add(when, VPN_SERVER, "-", "ssh_login_failed", 1, "Credential Access",
+                         f"Failed SSH login as '{user}' (password '{password}') from {ip}", from_ip=ip)
+                when += timedelta(seconds=rng.randint(3, 40))
+            user, password = tries[-1]
+            alert = self.add(when, VPN_SERVER, user, "ssh_login_success", rng.randint(*cfg["sev"]), "Initial Access",
+                             f"SSH login succeeded as '{user}' with password '{password}' from {ip}", from_ip=ip)
+            entry = {"route": "ssh", "host": VPN_SERVER, "user": user, "attacker_ip": ip,
+                     "credential": f"{user} / {password}", "failed_guesses_before": len(tries) - 1}
+        else:
+            paths = rng.sample(self.real["urls"], min(4, len(self.real["urls"])))
+            for path in paths[:-1]:
+                self.add(when, WEB_SERVER, "-", "web_attack_probe", 2, "Initial Access",
+                         f"Blocked request for {path} from {ip}", from_ip=ip)
+                when += timedelta(seconds=rng.randint(5, 60))
+            alert = self.add(when, WEB_SERVER, "www_data", "web_exploit_succeeded", rng.randint(*cfg["sev"]),
+                             "Initial Access", f"Request for {paths[-1]} from {ip} started a shell on the web server", from_ip=ip)
+            entry = {"route": "web", "host": WEB_SERVER, "user": "www_data", "attacker_ip": ip, "url": paths[-1]}
+        entry["alert"] = alert
+        return entry, when + timedelta(minutes=rng.randint(*cfg["gap"]))
+
+    def add_real_background(self, count=140):
+        """Real attackers hammering the internet-facing servers all day. Almost all of it fails."""
+        rng = self.real_rng
+        by_ip = self.real_attackers()
+        ips = list(by_ip)
+        added = 0
+        while added < count:
+            ip = rng.choice(ips)
+            when = self.random_time(0, 14 * 60, rng)
+            if rng.random() < 0.6:                     # a password-guessing burst against the VPN/SSH server
+                for user, password in by_ip[ip][:rng.randint(2, 10)]:
+                    self.add(when, VPN_SERVER, "-", "ssh_login_failed", 1, "Credential Access",
+                             f"Failed SSH login as '{user}' (password '{password}') from {ip}", from_ip=ip)
+                    when += timedelta(seconds=rng.randint(3, 40))
+                    added += 1
+            else:                                      # web vulnerability probes
+                for path in rng.sample(self.real["urls"], min(rng.randint(1, 5), len(self.real["urls"]))):
+                    self.add(when, WEB_SERVER, "-", "web_attack_probe", 2, "Initial Access",
+                             f"Blocked request for {path} from {ip}", from_ip=ip)
+                    when += timedelta(seconds=rng.randint(5, 60))
+                    added += 1
 
     # ---------- the haystack
     def add_noise(self):
@@ -239,7 +322,10 @@ class DayBuilder:
         host, alert_type, tactic, details = self.rng.choice(LOUD_BUT_HARMLESS)
         self.add(self.random_time(30, 13 * 60), host, "svc_" + host.split("-")[1].lower(),
                  alert_type, 5, tactic, details)
-        self.add_noise()
+        self.add_noise()     # fills the generated day up to TOTAL_ALERTS
+        if self.real:        # real attackers go on top, never in place of generated alerts or threats
+            self.add_real_background()
+            attacks.append(self.add_attack(self.real_rng, real_entry=True))
 
         self.alerts.sort(key=lambda a: a["when"])
         for number, alert in enumerate(self.alerts, start=1):
@@ -252,7 +338,9 @@ class DayBuilder:
                 "hosts": sorted({alert["host"] for alert, _ in a["steps"]}),
                 "alert_ids": [alert["alert_id"] for alert, _ in a["steps"]],
                 "disguised_steps": [alert["alert_id"] for alert, disguised in a["steps"] if disguised],
+                "real_entry": a["entry"],
             } for a in attacks],
+            "data_source": self.real["source"] if self.real else "fully generated",
             "loud_but_harmless": {"host": host, "details": details},
         }
         return self.alerts, answer_key
@@ -264,10 +352,15 @@ ANSWER_KEY_FILE = HERE / "answer_key.json"   # the truth, for checking PETROV af
 COLUMNS = ["alert_id", "time", "host", "user", "src_ip", "dest_ip", "alert_type", "severity", "mitre_tactic", "details"]
 
 
-def generate(level="standard", seed=None):
-    """Build a day of alerts, write alerts.csv and answer_key.json, and return the answer key."""
+def generate(level="standard", seed=None, dshield=False, ssh_file=None, url_file=None):
+    """Build a day of alerts, write alerts.csv and answer_key.json, and return the answer key.
+    dshield=True mixes in real attack data from the SANS Internet Storm Center."""
     seed = seed if seed is not None else random.randint(1, 99999)
-    alerts, answer_key = DayBuilder(seed, level).build()
+    real = None
+    if dshield or ssh_file or url_file:
+        import dshield as dshield_feed
+        real = dshield_feed.load(ssh_file, url_file)
+    alerts, answer_key = DayBuilder(seed, level, real).build()
     answer_key.update(seed=seed, level=level)
 
     with open(ALERTS_FILE, "w", newline="", encoding="utf-8") as file:
@@ -278,6 +371,8 @@ def generate(level="standard", seed=None):
 
     print(f"Day #{seed} ({level}): wrote {len(alerts)} alerts to {ALERTS_FILE.name}")
     print(f"Hidden attacks: {len(answer_key['attacks'])}")
+    if real:
+        print(f"Data source: {real['source']}")
     return answer_key
 
 
@@ -285,8 +380,11 @@ def main():
     parser = argparse.ArgumentParser(description="Generate a day of fake security alerts for PETROV.")
     parser.add_argument("--level", choices=LEVELS, default="standard")
     parser.add_argument("--seed", type=int, default=None, help="repeat an exact day")
+    parser.add_argument("--dshield", action="store_true", help="mix in real attack data from the SANS Internet Storm Center")
+    parser.add_argument("--ssh-file", help="use a DShield ssh_daily file you saved yourself")
+    parser.add_argument("--url-file", help="use a DShield urlsummary.txt you saved yourself")
     args = parser.parse_args()
-    generate(args.level, args.seed)
+    generate(args.level, args.seed, args.dshield, args.ssh_file, args.url_file)
 
 
 if __name__ == "__main__":

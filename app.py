@@ -183,17 +183,81 @@ def rescore():
             st.toast(f"{script.name} failed, using built-in scorer ({e.__class__.__name__})")
 
 
-def rerun_algorithm(level):
+def data_source():
+    """Where today's alerts came from, as recorded by make_data.py in answer_key.json."""
+    try:
+        return json.loads((HERE / "answer_key.json").read_text()).get("data_source", "")
+    except Exception:
+        return ""
+
+
+ORIGIN_TEXT = {"origin_normal": "Normal activity · made by python", "origin_threat": "Threat · made by python",
+               "origin_real": "Real attacker · DShield"}
+
+
+def story_origin(ev):
+    """What a story really was, from make_data.py's answer_key.json, shown after the analyst decides.
+    Returns (kind, explanation) or None when there is no answer key for these alerts.
+      origin_real:   real attacker IPs from the DShield feed (the only alerts with a public src_ip)
+      origin_threat: steps of a hidden attack that make_data.py generated
+      origin_normal: generated everyday noise, decoys or the loud-but-harmless job"""
+    try:
+        key = json.loads((HERE / "answer_key.json").read_text())
+    except Exception:
+        return None
+    if "alert_id" not in ev.columns or "src_ip" not in ev.columns:
+        return None
+    ids = set(ev.alert_id.astype(str))
+    outside = ev[~ev.src_ip.astype(str).str.match(r"(10\.|nan$|$)")]
+
+    for n, attack in enumerate(key.get("attacks", []), start=1):
+        steps = [a for a in attack["alert_ids"] if a in ids]
+        entry = attack.get("real_entry")
+        entry_here = entry and entry["host"] in set(ev.host) and entry["attacker_ip"] in set(outside.src_ip)
+        if entry_here:
+            how = (f"guessed the SSH password <b>{E(entry['credential'])}</b> after "
+                   f"{entry['failed_guesses_before']} failed tries" if entry["route"] == "ssh"
+                   else f"got a shell with a request for <span class='mono'>{E(entry['url'])}</span>")
+            return "origin_real", (f"A real attacker from the SANS DShield feed, <span class='mono'>{E(entry['attacker_ip'])}</span>, "
+                                   f"{how} and broke in. This is the start of hidden attack #{n}; the steps after "
+                                   f"the break-in were made by python (make_data.py).")
+        if steps:
+            after = (f" These are the python-made steps that follow a real DShield attacker breaking in on "
+                     f"{E(entry['host'])}." if entry else "")
+            return "origin_threat", (f"A threat made by python (make_data.py): {len(steps)} of the "
+                                     f"{len(attack['alert_ids'])} steps of hidden attack #{n} are in this story "
+                                     f"({E(' → '.join(attack['stages']))}).{after}")
+    if len(outside):
+        ips = outside.src_ip.unique()
+        return "origin_real", (f"Real attackers from the SANS DShield feed: {len(outside)} "
+                               f"attempt{'s' if len(outside) != 1 else ''} from "
+                               f"{len(ips)} real IP{'s' if len(ips) != 1 else ''} (e.g. <span class='mono'>{E(ips[0])}</span>). "
+                               f"Every attempt failed, so nothing got in.")
+    loud = key.get("loud_but_harmless", {})
+    if loud.get("host") in set(ev.host) and loud.get("details") in set(ev.details):
+        return "origin_normal", (f"Not a threat. Normal activity made by python (make_data.py): the deliberately "
+                                 f"loud but harmless job ({E(loud['details'])}).")
+    return "origin_normal", ("Not a threat. Normal activity made by python (make_data.py): everyday noise and "
+                             "decoys, no attack.")
+
+
+def rerun_algorithm(level, use_dshield=False):
     """Generate a new day of alerts, then group and score it (make_data.py -> group.py -> scorer.py).
+    use_dshield mixes in real attackers from the SANS Internet Storm Center (make_data.py --dshield).
     The message is kept in session_state so it survives the page reload that follows."""
-    steps = [["make_data.py", "--level", level], ["group.py"], ["scorer.py"]]
+    make = ["make_data.py", "--level", level] + (["--dshield"] if use_dshield else [])
+    # dshield.py --prune silently drops real attackers' failed-attempt stories that score under 15
+    steps = [make, ["group.py"], ["scorer.py"], ["dshield.py", "--prune"]]
     try:
         F_DECISIONS.unlink(missing_ok=True)  # old decisions point at story numbers from the old day
         for name, *args in steps:
-            subprocess.run([sys.executable, str(HERE / name), *args], cwd=HERE, timeout=60, check=True,
+            subprocess.run([sys.executable, str(HERE / name), *args], cwd=HERE, timeout=120, check=True,
                            capture_output=True, text=True)
         key = json.loads((HERE / "answer_key.json").read_text())
-        st.session_state.run_msg = ("ok", f"Day #{key['seed']} · {level} · ran {datetime.now():%H:%M:%S}")
+        source = key.get("data_source", "")
+        extra = (" · real DShield attackers" if source.startswith("DShield")
+                 else " · DShield unavailable, sample data" if source.startswith("SAMPLE") else "")
+        st.session_state.run_msg = ("ok", f"Day #{key['seed']} · {level}{extra} · ran {datetime.now():%H:%M:%S}")
         st.session_state.pop("gid", None)  # jump back to the new top story
     except subprocess.CalledProcessError as e:
         last = (e.stderr or "").strip().splitlines()[-1:] or ["unknown error"]
@@ -336,6 +400,9 @@ STYLE = f"""
   .chip.awaiting {{ background: #e4e0d8; color: #5b5e63; }}
   .chip.real_threat, .chip.high {{ background: {ALARM}; color: #fff; }}
   .chip.false_alarm {{ background: {SAFE}; color: #fff; }}
+  .chip.origin_normal {{ background: #e4e0d8; color: #5b5e63; }}
+  .chip.origin_threat {{ background: #E9A23B; color: {INK}; }}
+  .chip.origin_real {{ background: #6B2D8F; color: #fff; }}
   .chip.medium {{ background: #E9A23B; color: {INK}; }}  .chip.low {{ background: #e4e0d8; color: #5b5e63; }}
   .mono {{ font-family: 'IBM Plex Mono', Consolas, monospace; white-space: nowrap; }}
   ul.reasons {{ list-style: none; padding: 0; margin: .4rem 0 0; }}
@@ -399,10 +466,13 @@ def ranking_table(rows, max_score):
 
 
 def evidence_table(ev):
-    out = ["<table class='pt'><tr><th>Time</th><th>User</th><th>Alert</th><th>Severity</th></tr>"]
+    has_details = "details" in ev.columns
+    out = ["<table class='pt'><tr><th>Time</th><th>User</th><th>Alert</th><th>Severity</th>"
+           + ("<th>Details</th>" if has_details else "") + "</tr>"]
     for r in ev.itertuples():
+        details = f"<td>{E(str(r.details))}</td>" if has_details else ""
         out.append(f"<tr><td class='mono'>{r.time:%H:%M:%S}</td><td class='mono'>{E(r.user)}</td>"
-                   f"<td>{E(r.alert_type.replace('_', ' '))}</td><td>{chip(r.severity, r.severity.title())}</td></tr>")
+                   f"<td>{E(r.alert_type.replace('_', ' '))}</td><td>{chip(r.severity, r.severity.title())}</td>{details}</tr>")
     return "".join(out) + "</table>"
 
 
@@ -435,7 +505,8 @@ if "gid" not in st.session_state or st.session_state.gid not in by_id.index:
 
 def label(gid):
     r = by_id.loc[gid]
-    return f"#{r['rank']}  ·  {r.host}  ·  score {r.score}  ·  {r.n_alerts} alerts"
+    done = "" if r.status == "awaiting" else f"  ·  {STATUS_TEXT[r.status]}"
+    return f"#{r['rank']}  ·  {r.host}  ·  score {r.score}  ·  {r.n_alerts} alerts{done}"
 
 
 def go_to(gid, target):
@@ -490,10 +561,12 @@ st.sidebar.divider()
 st.sidebar.markdown("<p class='side-h'>Algorithm</p>", unsafe_allow_html=True)
 run_level = st.sidebar.selectbox("Difficulty", ["standard", "stealthy", "nightmare"], key="run_level",
                                  label_visibility="collapsed")
+use_dshield = st.sidebar.checkbox("Mix in real attackers (DShield)", key="use_dshield",
+                                  help="Real attacker IPs, passwords and web-attack paths from the SANS Internet Storm Center")
 if st.sidebar.button("↻  Re-run on a new day", width="stretch", key="rerun",
                      help="Generate new alerts, regroup them into stories and rescore them"):
     with st.spinner("Running..."):
-        rerun_algorithm(run_level)
+        rerun_algorithm(run_level, use_dshield)
     st.rerun()
 if "run_msg" in st.session_state:
     kind, msg = st.session_state.run_msg
@@ -502,6 +575,9 @@ st.sidebar.divider()
 st.sidebar.markdown("<p class='side-h'>Why Petrov</p><p class='side-note'>26 Sept 1983: a Soviet early-warning system "
                     "reported US missiles inbound. Stanislav Petrov judged it a false alarm, and he was right. "
                     "<b>Machines flag. People decide.</b></p>", unsafe_allow_html=True)
+if data_source().startswith("DShield"):   # the ISC asks for credit wherever their data is shown
+    st.sidebar.markdown("<p class='side-note' style='margin-top:.6rem !important'>Real attacker data: SANS Technology "
+                        "Institute, Internet Storm Center, https://isc.sans.edu</p>", unsafe_allow_html=True)
 if not all(real.values()):
     st.sidebar.markdown("<p class='side-demo'>DEMO MODE · BUILT-IN DATA</p>", unsafe_allow_html=True)
 
@@ -546,9 +622,20 @@ elif page == "Investigate Story":
 
 # ---------------------------------------------------------------- page 3
 else:
-    gid = st.session_state.gid
+    # cycle through the stories: previous / pick any / next, in ranked order
+    ids = list(board.group_id)
+    pos = ids.index(st.session_state.gid)
+    prev_col, pick_col, next_col = st.columns([1, 4, 1], vertical_alignment="center")
+    prev_col.button("←  Previous", key="prev_story", width="stretch", disabled=pos == 0,
+                    on_click=go_to, args=(ids[pos - 1], "Analyst Decision"))
+    next_col.button("Next  →", key="next_story", width="stretch", disabled=pos == len(ids) - 1,
+                    on_click=go_to, args=(ids[min(pos + 1, len(ids) - 1)], "Analyst Decision"))
+    gid = pick_col.selectbox("Story", ids, index=pos, format_func=label, label_visibility="collapsed")
+    st.session_state.gid = gid
     g = by_id.loc[gid]
     ev = alerts[alerts.group_id == gid]
+    # rankings change after every decision, so "next" for the analyst = the top story still awaiting a call
+    waiting = [i for i in ids if i != gid and by_id.loc[i].status == "awaiting"]
     pills = "".join(f'<span class="pill">{E(t.replace("_", " "))}</span>' for t in str(g.alert_types).split(";"))
     panel(f"Your call · story #{g['rank']} on {g.host}",
           f"<p>Threat score <b>{g.score}</b> &nbsp;·&nbsp; {g.n_alerts} alerts &nbsp;·&nbsp; currently {chip(g.status)}</p>{pills}")
@@ -561,6 +648,17 @@ else:
             rescore()
             st.toast(f"Recorded: {STATUS_TEXT[value]} for story on {g.host}")
             st.rerun()
+    origin = story_origin(ev) if g.status != "awaiting" else None
+    if origin:   # only revealed once you've made the call
+        kind, text = origin
+        st.write("")
+        panel("What it really was", f"<p>{chip(kind, ORIGIN_TEXT[kind])} &nbsp; you said {chip(g.status)}</p><p>{text}</p>")
+    if g.status != "awaiting":
+        if waiting:
+            st.button(f"Next undecided story  →   ({len(waiting)} left)", key="next_waiting", type="primary",
+                      width="stretch", on_click=go_to, args=(waiting[0], "Analyst Decision"))
+        else:
+            st.success("Every story has a decision.")
     st.write("")
     panel("Audit log", audit_table(decisions), sub="Every human decision, newest first")
     _, r = st.columns([3, 1])

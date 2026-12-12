@@ -15,6 +15,8 @@ dangerous_alerts = {
     # getting in
     "phishing_link_clicked": 5, "malicious_attachment_opened": 5,
     "vpn_login_impossible_travel": 6, "rdp_bruteforce_success": 8,
+    # getting in from the internet (only with --dshield: a real attacker's guess or exploit works)
+    "ssh_login_success": 8, "web_exploit_succeeded": 8,
     # running code
     "office_spawned_shell": 6, "unsigned_binary_executed": 5, "encoded_powershell": 6,
     # staying in
