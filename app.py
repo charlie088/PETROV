@@ -183,6 +183,25 @@ def rescore():
             st.toast(f"{script.name} failed, using built-in scorer ({e.__class__.__name__})")
 
 
+def rerun_algorithm(level):
+    """Generate a new day of alerts, then group and score it (make_data.py -> group.py -> scorer.py).
+    The message is kept in session_state so it survives the page reload that follows."""
+    steps = [["make_data.py", "--level", level], ["group.py"], ["scorer.py"]]
+    try:
+        F_DECISIONS.unlink(missing_ok=True)  # old decisions point at story numbers from the old day
+        for name, *args in steps:
+            subprocess.run([sys.executable, str(HERE / name), *args], cwd=HERE, timeout=60, check=True,
+                           capture_output=True, text=True)
+        key = json.loads((HERE / "answer_key.json").read_text())
+        st.session_state.run_msg = ("ok", f"Day #{key['seed']} · {level} · ran {datetime.now():%H:%M:%S}")
+        st.session_state.pop("gid", None)  # jump back to the new top story
+    except subprocess.CalledProcessError as e:
+        last = (e.stderr or "").strip().splitlines()[-1:] or ["unknown error"]
+        st.session_state.run_msg = ("err", f"{e.cmd[1].rsplit('/', 1)[-1]} failed: {last[0]}")
+    except Exception as e:  # never let the demo crash
+        st.session_state.run_msg = ("err", f"Re-run failed ({e.__class__.__name__})")
+
+
 def save_decision(group_id, types, decision, note):
     now = datetime.now().isoformat(timespec="seconds")
     rows = pd.DataFrame([[now, group_id, t, decision, decision, note] for t in types], columns=DECISION_COLS)
@@ -261,6 +280,24 @@ STYLE = f"""
   [data-testid="stSidebar"] p.side-demo {{ font: 500 .62rem 'IBM Plex Mono', monospace !important; font-size: .62rem !important;
                 letter-spacing: 1px; color: {MUTED} !important; margin: .8rem .8rem 0 !important; display: inline-block; padding: .35rem .5rem; border: 1px dashed #a9a297; border-radius: 4px; }}
 
+  /* sidebar: re-run control. Solid dark button so it stands out on the light menu */
+  [data-testid="stSidebar"] .stButton button {{ background: {INK}; border: none; border-radius: 8px;
+        min-height: 2.7rem; box-shadow: 0 2px 6px rgba(0,0,0,.25); }}
+  [data-testid="stSidebar"] .stButton button, [data-testid="stSidebar"] .stButton button * {{ color: #fff !important; }}
+  [data-testid="stSidebar"] .stButton button p {{ font: 600 .88rem 'IBM Plex Sans', sans-serif; letter-spacing: .3px; }}
+  [data-testid="stSidebar"] .stButton button:hover {{ background: #33373c; }}
+  [data-testid="stSidebar"] .stButton button:active {{ background: #000; }}
+  [data-testid="stSidebar"] .stSelectbox {{ margin-top: .45rem; }}
+  [data-testid="stSidebar"] .stSelectbox [role="group"] {{ background: {PAPER} !important; border: 1px solid #b9b2a8 !important;
+        border-radius: 8px; min-height: 2.6rem; box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
+  [data-testid="stSidebar"] .stSelectbox [role="group"]:hover {{ border-color: {INK} !important; }}
+  [data-testid="stSidebar"] .stSelectbox input {{ font: 500 .88rem 'IBM Plex Sans', sans-serif !important; color: {INK} !important;
+        -webkit-text-fill-color: {INK}; text-transform: capitalize; cursor: pointer; }}
+  [data-testid="stSidebar"] p.side-run {{ font: 500 .68rem 'IBM Plex Mono', monospace !important; letter-spacing: .5px;
+        margin: .1rem .2rem 0 !important; padding: .35rem .55rem; border-radius: 4px; }}
+  [data-testid="stSidebar"] p.side-run.ok {{ border-left: 3px solid {SAFE}; background: rgba(46,139,87,.1); }}
+  [data-testid="stSidebar"] p.side-run.err {{ border-left: 3px solid {ALARM}; background: rgba(217,58,63,.1); }}
+
   /* stat cards */
   [data-testid="stMetric"] {{ background: {PAPER}; border-radius: 8px; padding: .9rem 1.2rem 1rem;
         border-top: 3px solid {INK}; box-shadow: 0 8px 24px rgba(0,0,0,.28); }}
@@ -309,10 +346,27 @@ STYLE = f"""
   .empty {{ color: {MUTED}; font-style: italic; }}
 
   /* native widgets */
-  .stButton > button {{ border-radius: 6px; font-weight: 600; letter-spacing: .3px; padding: .55rem 1rem; }}
-  .stButton > button[kind="primary"] {{ background: {ALARM}; border: none; }}
-  .stButton > button[kind="primary"]:hover {{ background: #bf2f34; }}
-  .stButton > button[kind="secondary"] {{ background: transparent; border: 1px solid #5a5f66; color: #e8e6e1; }}
+  /* buttons on the dark floor. Navigation buttons are bright paper cards that read clearly on dark */
+  .stButton button {{ border-radius: 8px; min-height: 2.9rem; padding: .6rem 1.2rem; border: none;
+        background: {PAPER}; box-shadow: 0 6px 18px rgba(0,0,0,.35); }}
+  .stButton button, .stButton button * {{ color: {INK} !important; }}
+  .stButton button p {{ font: 600 .95rem 'IBM Plex Sans', sans-serif; letter-spacing: .3px; }}
+  .stButton button:hover {{ background: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.35), inset 0 -3px 0 {ALARM}; }}
+  .stButton button:active {{ background: {RULE}; }}
+  .stButton button:focus:not(:active) {{ border: none; }}
+  /* the decision buttons say what they mean: red = real threat, green = false alarm */
+  [class*="st-key-real_threat_"] .stButton button {{ background: {ALARM}; }}
+  [class*="st-key-real_threat_"] .stButton button:hover {{ background: #c22f34; box-shadow: 0 6px 18px rgba(0,0,0,.35); }}
+  [class*="st-key-false_alarm_"] .stButton button {{ background: {SAFE}; }}
+  [class*="st-key-false_alarm_"] .stButton button:hover {{ background: #247349; box-shadow: 0 6px 18px rgba(0,0,0,.35); }}
+  [class*="st-key-real_threat_"] .stButton button *, [class*="st-key-false_alarm_"] .stButton button * {{ color: #fff !important; }}
+  [class*="st-key-real_threat_"] .stButton button p, [class*="st-key-false_alarm_"] .stButton button p {{ font-size: 1.05rem; }}
+  [class*="st-key-real_threat_"] .stButton button, [class*="st-key-false_alarm_"] .stButton button {{ min-height: 3.4rem; }}
+  /* reset is a rare, behind-the-scenes action: quiet outline */
+  .st-key-reset .stButton button {{ background: transparent; border: 1px solid #5a5f66; box-shadow: none; min-height: 2.4rem; }}
+  .st-key-reset .stButton button * {{ color: #b8bcc2 !important; }}
+  .st-key-reset .stButton button p {{ font: 500 .8rem 'IBM Plex Sans', sans-serif; }}
+  .st-key-reset .stButton button:hover {{ background: rgba(255,255,255,.06); border-color: #8a8f96; box-shadow: none; }}
   [data-testid="stWidgetLabel"] p {{ font: 500 .7rem 'IBM Plex Mono', monospace; letter-spacing: 1.5px;
         text-transform: uppercase; color: #a9adb3; }}
 </style>
@@ -433,6 +487,18 @@ PAGES = ["Data Overview", "Investigate Story", "Analyst Decision"]
 st.sidebar.markdown("<p class='side-h'>Navigation</p>", unsafe_allow_html=True)
 page = st.sidebar.radio("Menu", PAGES, key="page", label_visibility="collapsed")
 st.sidebar.divider()
+st.sidebar.markdown("<p class='side-h'>Algorithm</p>", unsafe_allow_html=True)
+run_level = st.sidebar.selectbox("Difficulty", ["standard", "stealthy", "nightmare"], key="run_level",
+                                 label_visibility="collapsed")
+if st.sidebar.button("↻  Re-run on a new day", width="stretch", key="rerun",
+                     help="Generate new alerts, regroup them into stories and rescore them"):
+    with st.spinner("Running..."):
+        rerun_algorithm(run_level)
+    st.rerun()
+if "run_msg" in st.session_state:
+    kind, msg = st.session_state.run_msg
+    st.sidebar.markdown(f"<p class='side-run {kind}'>{E(msg)}</p>", unsafe_allow_html=True)
+st.sidebar.divider()
 st.sidebar.markdown("<p class='side-h'>Why Petrov</p><p class='side-note'>26 Sept 1983: a Soviet early-warning system "
                     "reported US missiles inbound. Stanislav Petrov judged it a false alarm, and he was right. "
                     "<b>Machines flag. People decide.</b></p>", unsafe_allow_html=True)
@@ -488,17 +554,17 @@ else:
           f"<p>Threat score <b>{g.score}</b> &nbsp;·&nbsp; {g.n_alerts} alerts &nbsp;·&nbsp; currently {chip(g.status)}</p>{pills}")
     note = st.text_input("Reason for your decision (recorded in the audit log)", key=f"note_{gid}",
                          placeholder="e.g. phishing click followed by a new admin account and a large upload")
-    b1, b2, _ = st.columns([1, 1, 2])
-    for col, text, value in [(b1, "Real threat", "real_threat"), (b2, "False alarm", "false_alarm")]:
-        if col.button(text, width="stretch", key=f"{value}_{gid}",
-                      type="primary" if value == "real_threat" else "secondary"):
+    b1, b2 = st.columns(2, gap="medium")
+    for col, text, value in [(b1, "⚠  Real threat", "real_threat"), (b2, "✓  False alarm", "false_alarm")]:
+        if col.button(text, width="stretch", key=f"{value}_{gid}"):
             save_decision(gid, sorted(set(ev.alert_type)), value, note)
             rescore()
-            st.toast(f"Recorded: {text} for story on {g.host}")
+            st.toast(f"Recorded: {STATUS_TEXT[value]} for story on {g.host}")
             st.rerun()
     st.write("")
     panel("Audit log", audit_table(decisions), sub="Every human decision, newest first")
-    if st.button("Reset decisions (before the demo)"):
+    _, r = st.columns([3, 1])
+    if r.button("Reset decisions", key="reset", width="stretch"):
         F_DECISIONS.unlink(missing_ok=True)
         rescore()
         st.rerun()
