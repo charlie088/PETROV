@@ -1,5 +1,6 @@
-import pandas as pd
 
+
+import pandas as pd
 
 #  Files 
 INPUT_FILE = "groups.csv"        # made by group.py
@@ -20,7 +21,7 @@ busy_points = 3           # 5 or more alerts
 false_alarm_penalty = 5   # analysts said false alarm 3+ times
 
 
-# Read the analysts' false alarm clicks 
+#  Read the analysts' false alarm clicks 
 try:
     decisions = pd.read_csv(DECISIONS_FILE)
     false_alarms = decisions[decisions["verdict"] == "false_alarm"]
@@ -38,10 +39,10 @@ all_reasons = []
 for index, row in groups.iterrows():
     score = 0
     reasons = []
-    types = str(row["alert_type"]).split(";")
+    types = str(row["alert_types"]).split(" -> ")
 
     # 1. How severe is the worst alert?
-    sev = str(row["severity"])
+    sev = str(row["max_severity"])
     points = severity_points.get(sev, 0)
     if points > 0:
         score += points
@@ -65,12 +66,12 @@ for index, row in groups.iterrows():
         reasons.append(f"+{night_points} happened at night")
 
     # 5. Lots of alerts in one group?
-    if row["num_alerts"] >= 5:
+    if row["alert_count"] >= 5:
         score += busy_points
         reasons.append(f"+{busy_points} lots of alerts")
 
     # 6. Learn from analysts
-    for t in types:
+    for t in set(types):
         if fa_counts.get(t, 0) >= 3:
             score -= false_alarm_penalty
             reasons.append(f"-{false_alarm_penalty} analysts often call {t} a false alarm")
@@ -85,4 +86,4 @@ groups["reasons"] = all_reasons
 groups = groups.sort_values("score", ascending=False)
 groups.to_csv(OUTPUT_FILE, index=False)
 
-print(groups[["group_id", "host", "score", "reasons"]].to_string(index=False))
+print(groups[["group_id", "host", "score", "reasons"]].to_string(index=False)
