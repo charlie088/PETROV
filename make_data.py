@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 # Map each host to a internal IP and user
 host_info = [
     ("FIN-LAPTOP-01", "10.0.1.11", "H.Wang"),
-    ("FIN-LAPTOP-04", "10.0.1.42", "J.Moore"),
+    ("FIN-LAPTOP-02", "10.0.1.12", "M.Patel"),
     ("IT-LAPTOP-02",  "10.0.1.22", "V.Norm"),
     ("HR-LAPTOP-01",  "10.0.1.31", "J.Gilber"),
     ("HR-LAPTOP-07",  "10.0.1.37", "T.Nora"),
