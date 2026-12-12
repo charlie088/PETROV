@@ -1,0 +1,11 @@
+alert_id,time,host,user,src_ip,dest_ip,alert_type,severity,mitre_tactic,details
+A001,2026-12-12 08:15:00,laptop-042,j.smith,10.0.1.42,10.0.0.5,failed_login,1,Credential Access,1 failed login to email server
+A002,2026-12-12 09:02:00,laptop-017,a.khan,10.0.1.17,,usb_device_inserted,1,Initial Access,Unknown USB storage device connected
+A003,2026-12-12 09:40:00,laptop-042,j.smith,10.0.1.42,198.51.100.23,phishing_link_clicked,2,Initial Access,Clicked link in email from invoices@paypa1-billing.com
+A004,2026-12-12 09:47:00,laptop-042,j.smith,10.0.1.42,198.51.100.23,suspicious_powershell,3,Execution,PowerShell ran encoded command downloading a script
+A005,2026-12-12 09:55:00,srv-backup-01,svc_backup,10.0.2.10,,antivirus_detection,5,Execution,EICAR test file detected during scheduled AV self-test
+A006,2026-12-12 10:00:00,laptop-017,a.khan,10.0.1.17,10.0.0.5,failed_login,1,Credential Access,1 failed login to file share
+A007,2026-12-12 10:12:00,laptop-042,j.smith,10.0.1.42,,new_admin_account,4,Persistence,Local admin account 'support_tmp' created
+A008,2026-12-12 10:31:00,laptop-042,support_tmp,10.0.1.42,203.0.113.77,large_upload,3,Exfiltration,2.3 GB uploaded to unknown external server
+A009,2026-12-12 11:20:00,laptop-033,m.lee,10.0.1.33,10.0.1.0/24,port_scan,2,Discovery,Scanned 254 internal addresses on port 445
+A010,2026-12-12 12:45:00,laptop-017,a.khan,10.0.1.17,10.0.0.5,failed_login,1,Credential Access,1 failed login to email server
