@@ -86,4 +86,4 @@ groups["reasons"] = all_reasons
 groups = groups.sort_values("score", ascending=False)
 groups.to_csv(OUTPUT_FILE, index=False)
 
-print(groups[["group_id", "host", "score", "reasons"]].to_string(index=False)
+print(groups[["group_id", "host", "score", "reasons"]].to_string(index=False))
