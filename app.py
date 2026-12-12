@@ -180,7 +180,7 @@ def rescore():
         try:
             subprocess.run([sys.executable, str(script)], cwd=HERE, timeout=20, check=True)
         except Exception as e:  # never let the demo crash
-            st.toast(f"score.py failed, using built-in scorer ({e.__class__.__name__})")
+            st.toast(f"{script.name} failed, using built-in scorer ({e.__class__.__name__})")
 
 
 def save_decision(group_id, types, decision, note):
@@ -371,7 +371,7 @@ decisions = load_decisions()
 board = groups.merge(scores, on="group_id").sort_values(["score", "n_alerts"], ascending=False)
 board["rank"] = range(1, len(board) + 1)
 decided = decisions.drop_duplicates("group_id", keep="last").set_index("group_id").decision
-board["status"] = board.group_id.map(decided).fillna("awaiting")
+board["status"] = [decided.get(gid, "awaiting") for gid in board.group_id]
 by_id = board.set_index("group_id")
 MAX_SCORE = max(30, int(board.score.max()))
 
