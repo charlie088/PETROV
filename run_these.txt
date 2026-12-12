@@ -1,0 +1,4 @@
+python make_data.py
+python group.py
+python scorer.py
+python -m streamlit run app.py
